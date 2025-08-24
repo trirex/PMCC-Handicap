@@ -1,0 +1,37 @@
+{
+  "configurations" : [
+    {
+      "id" : "93343CC3-AA64-4A0A-B59A-DDA67C337DB2",
+      "name" : "Test Scheme Action",
+      "options" : {
+
+      }
+    }
+  ],
+  "defaultOptions" : {
+    "targetForVariableExpansion" : {
+      "containerPath" : "container:PMCC Handicap.xcodeproj",
+      "identifier" : "851AD4042E36F38D0054B7C5",
+      "name" : "PMCC Handicap"
+    }
+  },
+  "testTargets" : [
+    {
+      "parallelizable" : true,
+      "target" : {
+        "containerPath" : "container:PMCC Handicap.xcodeproj",
+        "identifier" : "851AD4112E36F38D0054B7C5",
+        "name" : "PMCC HandicapTests"
+      }
+    },
+    {
+      "parallelizable" : true,
+      "target" : {
+        "containerPath" : "container:PMCC Handicap.xcodeproj",
+        "identifier" : "851AD41B2E36F38D0054B7C5",
+        "name" : "PMCC HandicapUITests"
+      }
+    }
+  ],
+  "version" : 1.02
+}
