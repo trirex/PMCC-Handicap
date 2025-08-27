@@ -65,7 +65,7 @@ struct ScoreManagementView: View {
     @State private var showingPlayerPicker = false
     @State private var sortBy: ScoreSortOption = .dateNewest
     @State private var editingScore: ScoreEntry?
-    @State private var showingShareAlert = false
+    @State private var selectedPlayerForReport: Player?
     @State private var showingPlayerPickerForShare = false
     
     // Date filtering
@@ -164,8 +164,14 @@ struct ScoreManagementView: View {
             PlayerPickerForShareView(
                 players: playerStore.players,
                 onPlayerSelected: { player in
-                    generateAndShareReport(for: player)
+                    selectedPlayerForReport = player
                 }
+            )
+        }
+        .sheet(item: $selectedPlayerForReport) { player in
+            PlayerHandicapReportView(
+                player: player,
+                scores: scoreStore.scores.filter { $0.playerID == player.id }
             )
         }
         .sheet(isPresented: $showingPlayerPicker) {
@@ -180,11 +186,6 @@ struct ScoreManagementView: View {
                 scoreStore: scoreStore,
                 playerStore: playerStore
             )
-        }
-        .alert("Report Generated!", isPresented: $showingShareAlert) {
-            Button("OK", role: .cancel) { }
-        } message: {
-            Text("Report copied to clipboard and Messages opened.")
         }
     }
     
@@ -240,9 +241,9 @@ struct ScoreManagementView: View {
                 
                 Spacer()
                 
-                // Share Button (compact)
+                // Report Button (compact)
                 Button(action: { showingPlayerPickerForShare = true }) {
-                    Image(systemName: "square.and.arrow.up")
+                    Image(systemName: "doc.text.fill")
                         .font(.title2)
                         .foregroundStyle(.blue)
                         .padding(12)
@@ -491,55 +492,291 @@ struct ScoreManagementView: View {
         .background(.regularMaterial)
     }
     
-    // MARK: - Share Functionality
+    // Helper function to determine which scores are used for handicap calculation
+    private func getScoresUsedForHandicap(scores: [ScoreEntry], gender: Gender) -> Set<UUID> {
+        guard !scores.isEmpty else { return Set<UUID>() }
+        
+        // Mirror the handicap calculation logic to identify which scores are used
+        let recentScores = Array(scores.sorted { $0.date > $1.date }.prefix(20))
+        
+        // Calculate differentials with score IDs
+        var differentialsWithIDs: [(differential: Double, scoreID: UUID)] = []
+        for entry in recentScores {
+            let slope = Double(entry.teeColor.slope(for: gender))
+            let rating = entry.teeColor.rating(for: gender)
+            let diff = (Double(entry.score) - rating) * 113.0 / slope
+            differentialsWithIDs.append((differential: diff, scoreID: entry.id))
+        }
+        
+        let count = differentialsWithIDs.count
+        guard count > 0 else { return Set<UUID>() }
+        
+        // Determine number of scores to use per USGA rules (same logic as HandicapCalculator)
+        let numToUse: Int
+        switch count {
+        case 1...5: numToUse = 1
+        case 6...8: numToUse = 2
+        case 9...11: numToUse = 3
+        case 12...14: numToUse = 4
+        case 15...16: numToUse = 5
+        case 17: numToUse = 6
+        case 18: numToUse = 7
+        case 19...20: numToUse = 8
+        default: numToUse = 8
+        }
+        
+        // Get the IDs of the best (lowest) differentials
+        let bestDifferentials = differentialsWithIDs.sorted { $0.differential < $1.differential }.prefix(numToUse)
+        return Set(bestDifferentials.map { $0.scoreID })
+    }
+}
+
+struct PlayerHandicapReportView: View {
+    let player: Player
+    let scores: [ScoreEntry]
+    @Environment(\.presentationMode) var presentationMode
+    @State private var showingShareSheet = false
     
-    private func generateAndShareReport(for player: Player) {
-        let playerScores = scoreStore.scores.filter { $0.playerID == player.id }
-        let report = generatePlayerScoreReport(for: player, scores: playerScores)
-        
-        // Copy to clipboard
-        UIPasteboard.general.string = report
-        
-        // Open Messages app with blank message
-        openBlankMessage()
-        
-        // Show confirmation
-        showingShareAlert = true
+    private var reportText: String {
+        generatePlayerScoreReport(for: player, scores: scores)
     }
     
-    private func openBlankMessage() {
-        // Try multiple approaches to ensure a blank message opens
-        
-        // Method 1: Try with body parameter to force composition mode
-        if let url = URL(string: "sms:?body=") {
-            UIApplication.shared.open(url, options: [:]) { success in
-                if success {
-                    return
-                }
-                
-                // Method 2: Try with a space character as recipient (gets cleared by iOS)
-                if let fallbackURL = URL(string: "sms: ") {
-                    UIApplication.shared.open(fallbackURL, options: [:]) { success in
-                        if success {
-                            return
-                        }
+    private var sortedScores: [ScoreEntry] {
+        scores.sorted { $0.date > $1.date }
+    }
+    
+    private var displayScores: [ScoreEntry] {
+        Array(sortedScores.prefix(20))
+    }
+    
+    private var handicapUsedScores: Set<UUID> {
+        getScoresUsedForHandicap(scores: displayScores, gender: player.gender)
+    }
+    
+    var body: some View {
+        NavigationView {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    // Header
+                    VStack(spacing: 12) {
+                        Circle()
+                            .fill(.blue.gradient)
+                            .frame(width: 80, height: 80)
+                            .overlay(
+                                Text(String(player.name.prefix(1)).uppercased())
+                                    .font(.title)
+                                    .fontWeight(.bold)
+                                    .foregroundStyle(.white)
+                            )
                         
-                        // Method 3: Final fallback to standard sms:
-                        if let finalURL = URL(string: "sms:") {
-                            UIApplication.shared.open(finalURL)
-                        }
+                        Text(player.name)
+                            .font(.title)
+                            .fontWeight(.bold)
+                        
+                        Text("Handicap Report")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
                     }
+                    .frame(maxWidth: .infinity)
+                    .padding(.top)
+                    
+                    // Summary Statistics
+                    summarySection
+                    
+                    // Handicap Information
+                    handicapSection
+                    
+                    // Recent Scores
+                    if !displayScores.isEmpty {
+                        recentScoresSection
+                    }
+                    
+                    Spacer(minLength: 20)
                 }
+                .padding(.horizontal)
             }
+            .background(Color(.systemGroupedBackground))
+            .navigationBarHidden(true)
+            .safeAreaInset(edge: .top) {
+                navigationBarSection
+            }
+        }
+        .sheet(isPresented: $showingShareSheet) {
+            ActivityViewController(activityItems: [reportText])
         }
     }
     
+    private var navigationBarSection: some View {
+        HStack {
+            Button("Done") {
+                presentationMode.wrappedValue.dismiss()
+            }
+            .font(.body)
+            .foregroundStyle(.blue)
+            
+            Spacer()
+            
+            Text("Handicap Report")
+                .font(.headline)
+                .fontWeight(.semibold)
+            
+            Spacer()
+            
+            Button(action: { showingShareSheet = true }) {
+                Image(systemName: "square.and.arrow.up")
+                    .font(.body)
+                    .foregroundStyle(.blue)
+            }
+        }
+        .padding(.horizontal)
+        .padding(.vertical, 12)
+        .background(.regularMaterial)
+    }
+    
+    private var summarySection: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Summary Statistics")
+                .font(.headline)
+                .foregroundStyle(.primary)
+            
+            LazyVGrid(columns: [
+                GridItem(.flexible()),
+                GridItem(.flexible())
+            ], spacing: 16) {
+                StatCard(
+                    title: "Total Scores",
+                    value: "\(scores.count)",
+                    icon: "chart.bar.fill",
+                    color: .blue
+                )
+                
+                StatCard(
+                    title: "Average Score",
+                    value: averageScoreText,
+                    icon: "target",
+                    color: .orange
+                )
+                
+                StatCard(
+                    title: "Best Score",
+                    value: "\(scores.map { $0.score }.min() ?? 0)",
+                    icon: "trophy.fill",
+                    color: .green
+                )
+                
+                StatCard(
+                    title: "Worst Score",
+                    value: "\(scores.map { $0.score }.max() ?? 0)",
+                    icon: "chart.line.downtrend.xyaxis",
+                    color: .red
+                )
+            }
+        }
+        .padding(20)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+    }
+    
+    private var handicapSection: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("USGA Handicap")
+                .font(.headline)
+                .foregroundStyle(.primary)
+            
+            if let usgaIndex = HandicapCalculator.calculateUSGAIndex(from: scores, gender: player.gender) {
+                let handicap = HandicapCalculator.adjustForTee(
+                    usgaIndex: usgaIndex,
+                    tee: player.defaultTeeColor,
+                    gender: player.gender
+                ) ?? 0.0
+                let limitedHandicap = min(Int(handicap), 18)
+                
+                VStack(spacing: 12) {
+                    HStack {
+                        VStack(alignment: .leading) {
+                            Text("USGA Index")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                            Text(String(format: "%.1f", usgaIndex))
+                                .font(.title2)
+                                .fontWeight(.bold)
+                        }
+                        
+                        Spacer()
+                        
+                        VStack(alignment: .trailing) {
+                            Text("\(player.defaultTeeColor.displayName) Tee Handicap")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                            Text("\(limitedHandicap)")
+                                .font(.title2)
+                                .fontWeight(.bold)
+                        }
+                    }
+                    
+                    HStack {
+                        Circle()
+                            .fill(player.defaultTeeColor.color)
+                            .frame(width: 12, height: 12)
+                        Text("Scores Used: \(handicapUsedScores.count)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                    }
+                }
+            } else {
+                Text("Not enough scores for handicap calculation")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(20)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+    }
+    
+    private var recentScoresSection: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Recent Scores (Last 20)")
+                .font(.headline)
+                .foregroundStyle(.primary)
+            
+            LazyVStack(spacing: 8) {
+                ForEach(displayScores) { score in
+                    ScoreRowView(
+                        score: score,
+                        isUsedForHandicap: handicapUsedScores.contains(score.id)
+                    )
+                }
+            }
+            
+            // Add legend for green dots
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(.green)
+                    .frame(width: 12, height: 12)
+                Text("Scores used for handicap calculation")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                Spacer()
+            }
+            .padding(.top, 12)
+        }
+        .padding(20)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+    }
+    
+    private var averageScoreText: String {
+        guard !scores.isEmpty else { return "0" }
+        let avg = scores.map { $0.score }.reduce(0, +) / scores.count
+        return "\(avg)"
+    }
+    
+    // Helper functions
     private func generatePlayerScoreReport(for player: Player, scores: [ScoreEntry]) -> String {
         let dateFormatter = DateFormatter()
         dateFormatter.dateStyle = .short
         dateFormatter.timeStyle = .none
         
-        var report = "🌏 Golf Score Report\n"
+        var report = "🏌️ Golf Score Report\n"
         report += "Generated: \(dateFormatter.string(from: Date()))\n\n"
         
         // Calculate which scores are used for handicap (needed for summary)
@@ -587,7 +824,7 @@ struct ScoreManagementView: View {
         // Add individual scores - limit to last 20 for display
         if !displayScores.isEmpty {
             // Player name with handicap and tee color
-            var playerHeader = "🌏 \(player.name)"
+            var playerHeader = "🏌️ \(player.name)"
             if let usgaIndex = HandicapCalculator.calculateUSGAIndex(from: scores, gender: player.gender) {
                 let handicap = HandicapCalculator.adjustForTee(
                     usgaIndex: usgaIndex,
@@ -623,7 +860,7 @@ struct ScoreManagementView: View {
             report += "No scores found for \(player.name).\n"
         }
         
-        report += "\n🌏‍♂️ End of Report"
+        report += "\n🏌️‍♂️ End of Report"
         
         return report
     }
@@ -667,91 +904,59 @@ struct ScoreManagementView: View {
     }
 }
 
-// Rest of the supporting views with font size limits...
-
-struct ScoreCard: View {
+struct ScoreRowView: View {
     let score: ScoreEntry
-    let player: Player?
-    let onEdit: () -> Void
+    let isUsedForHandicap: Bool
     
     var body: some View {
-        HStack(spacing: 16) {
-            // Score display
-            VStack(spacing: 4) {
-                Text("\(score.score)")
-                    .font(.title)
-                    .fontWeight(.bold)
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(DateFormatter.mediumDate.string(from: score.date))
+                    .font(.subheadline)
                     .foregroundStyle(.primary)
                 
-                Text("Score")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            .frame(width: 60)
-            
-            // Player and round info
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 8) {
-                    Text(player?.name ?? "Unknown Player")
-                        .font(.headline)
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                    
-                    if let player = player {
-                        Circle()
-                            .fill(player.defaultTeeColor.color)
-                            .frame(width: 14, height: 14)
-                            .overlay(
-                                Circle()
-                                    .stroke(.secondary, lineWidth: 1)
-                            )
-                    }
-                }
-                
-                HStack(spacing: 12) {
-                    Text(DateFormatter.mediumDate.string(from: score.date))
-                        .font(.subheadline)
+                HStack(spacing: 4) {
+                    Circle()
+                        .fill(score.teeColor.color)
+                        .frame(width: 8, height: 8)
+                    Text(score.teeColor.displayName)
+                        .font(.caption)
                         .foregroundStyle(.secondary)
-                    
-                    Text("•")
-                        .foregroundStyle(.secondary)
-                    
-                    HStack(spacing: 4) {
-                        Circle()
-                            .fill(score.teeColor.color)
-                            .frame(width: 12, height: 12)
-                            .overlay(
-                                Circle()
-                                    .stroke(.secondary, lineWidth: 1)
-                            )
-                        
-                        Text(score.teeColor.displayName)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
                 }
             }
             
             Spacer()
             
-            // Edit button
-            Button(action: onEdit) {
-                Image(systemName: "pencil")
+            HStack(spacing: 8) {
+                Text("\(score.score)")
                     .font(.title3)
-                    .foregroundStyle(.blue)
-                    .padding(8)
-                    .background(.blue.opacity(0.1), in: Circle())
+                    .fontWeight(.semibold)
+                    .foregroundStyle(.primary)
+                
+                if isUsedForHandicap {
+                    Circle()
+                        .fill(.green)
+                        .frame(width: 8, height: 8)
+                }
             }
         }
-        .padding(16)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12)
-                .stroke(.quaternary, lineWidth: 0.5)
-        )
-        .dynamicTypeSize(...DynamicTypeSize.large) // Limit font size
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(.quaternary.opacity(0.3), in: RoundedRectangle(cornerRadius: 8))
     }
 }
+
+struct ActivityViewController: UIViewControllerRepresentable {
+    let activityItems: [Any]
+    
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: activityItems, applicationActivities: nil)
+    }
+    
+    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
+}
+
+// MARK: - Supporting Views
 
 struct PlayerPickerForShareView: View {
     let players: [Player]
@@ -803,7 +1008,7 @@ struct PlayerPickerForShareView: View {
                 }
             }
         }
-        .dynamicTypeSize(...DynamicTypeSize.large) // Limit font size
+        .dynamicTypeSize(...DynamicTypeSize.large)
     }
 }
 
@@ -872,7 +1077,7 @@ struct PlayerPickerView: View {
                 }
             }
         }
-        .dynamicTypeSize(...DynamicTypeSize.large) // Limit font size
+        .dynamicTypeSize(...DynamicTypeSize.large)
     }
 }
 
@@ -1066,7 +1271,7 @@ struct ScoreEditView: View {
                 }
             )
         }
-        .dynamicTypeSize(...DynamicTypeSize.large) // Limit font size
+        .dynamicTypeSize(...DynamicTypeSize.large)
         .alert(alertMessage, isPresented: $showAlert) {
             Button("OK", role: .cancel) { }
         }
@@ -1114,7 +1319,7 @@ enum ScoreSortOption: CaseIterable {
 }
 
 extension DateFormatter {
-    static let searchDate: DateFormatter = {
+    static let compactDate: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateStyle = .short
         return formatter
@@ -1123,12 +1328,6 @@ extension DateFormatter {
     static let mediumDate: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateStyle = .medium
-        return formatter
-    }()
-    
-    static let compactDate: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateStyle = .short
         return formatter
     }()
 }
